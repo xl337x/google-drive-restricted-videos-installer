@@ -1,0 +1,64 @@
+{
+  "manifest_version": 3,
+  "name": "CyberShells Drive Downloader",
+  "short_name": "CyberShells",
+  "version": "2.1.0",
+  "description": "One click saves a Google Drive video as a single MP4 with picture and sound.",
+  "minimum_chrome_version": "116",
+  "permissions": ["downloads", "offscreen", "storage", "unlimitedStorage", "webRequest"],
+  "host_permissions": [
+    "https://*.google.com/*",
+    "https://*.googleapis.com/*",
+    "https://*.googlevideo.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://drive.google.com/*", "https://docs.google.com/*", "https://youtube.googleapis.com/*"],
+      "js": ["hook.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://drive.google.com/*", "https://docs.google.com/*", "https://youtube.googleapis.com/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["https://drive.google.com/*", "https://docs.google.com/file/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/icon128.png"],
+      "matches": ["https://drive.google.com/*", "https://docs.google.com/*"]
+    }
+  ],
+  "action": {
+    "default_title": "CyberShells: download this Drive video",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+D" }
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

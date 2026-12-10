@@ -120,7 +120,12 @@ fi
 #   wget -c -O "$SRC/weakpass.txt.gz"  PASTE_WEAKPASS_GZ_URL  && gunzip -kf "$SRC/weakpass.txt.gz"
 # rocktastic:
 #   wget -c -O "$SRC/rocktastic.gz"    PASTE_ROCKTASTIC_GZ_URL && gunzip -kf "$SRC/rocktastic.gz"
-gunzip_all "$SRC"; flatten "$SRC" extra 2>/dev/null
+# pick up ONLY loose add-on lists dropped directly in $SRC (NOT the repo subdirs already handled)
+for g in "$SRC"/*.gz; do [ -f "$g" ] || continue; o=${g%.gz}; [ -f "$o" ] || gunzip -kf "$g" 2>/dev/null || true; done
+for f in "$SRC"/*.txt; do
+  [ -f "$f" ] || continue; b=$(basename "$f"); dest="$WLDIR/extra__$b"
+  [ -e "$dest" ] || cp -l "$f" "$dest" 2>/dev/null || cp "$f" "$dest" 2>/dev/null || true
+done
 
 # ---- verify + summary ----
 echo

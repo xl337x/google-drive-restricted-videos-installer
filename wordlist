@@ -1,3 +1,4 @@
+#curl -fsSL https://raw.githubusercontent.com/xl337x/google-drive-restricted-videos-installer/main/wordlist | sh
 #!/bin/sh
 # setup-wordlists.sh — smart, idempotent WiFi/WPA wordlist collector.
 # Final result: ~/wordlists contains ONLY .txt files (flattened, de-duplicated).

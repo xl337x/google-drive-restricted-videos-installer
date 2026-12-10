@@ -1,0 +1,138 @@
+#!/bin/sh
+# setup-wordlists.sh — smart, idempotent WiFi/WPA wordlist collector.
+# Final result: ~/wordlists contains ONLY .txt files (flattened, de-duplicated).
+# Sources: local system lists (reused, never re-downloaded) + SecLists WiFi-WPA (sparse)
+#          + kennyn510/wpa2-wordlists (git clone, else resumable tarball) + optional slots.
+# Smart: reuses anything already on disk; gunzips .gz and unzips .zip; safe to re-run.
+set -u
+
+WLDIR="$HOME/wordlists"        # final: ONLY *.txt
+SRC="$HOME/.wordlists-src"     # staging: clones, tarballs, archives
+mkdir -p "$WLDIR" "$SRC" || { echo "FATAL: cannot create dirs"; exit 1; }
+
+have(){ command -v "$1" >/dev/null 2>&1; }
+log(){ echo ">> $*"; }
+SUDO=""; [ "$(id -u)" -ne 0 ] && have sudo && SUDO="sudo"
+
+pkgi(){
+  if   have apt-get; then $SUDO apt-get update -qq && $SUDO apt-get install -y "$@"
+  elif have dnf;     then $SUDO dnf install -y "$@"
+  elif have yum;     then $SUDO yum install -y "$@"
+  elif have pacman;  then $SUDO pacman -Sy --noconfirm "$@"
+  elif have apk;     then $SUDO apk add "$@"
+  elif have zypper;  then $SUDO zypper --non-interactive install "$@"
+  else return 1; fi
+}
+
+# ---- dependencies (git unzip wget curl gzip) ----
+MISS=""; for d in git unzip wget curl gzip; do have "$d" || MISS="$MISS$d "; done
+if [ -n "$MISS" ]; then
+  log "installing missing deps: $MISS"
+  { [ -n "$SUDO" ] || [ "$(id -u)" -eq 0 ]; } && pkgi $MISS || echo "WARN: install manually: $MISS"
+fi
+
+# ---- relocate leftovers from older runs OUT of the txt-only final dir ----
+[ -e "$WLDIR/wpa2.tar.gz" ]    && mv -f "$WLDIR/wpa2.tar.gz" "$SRC/" 2>/dev/null
+[ -d "$WLDIR/SecLists" ]       && { rm -rf "$SRC/SecLists" 2>/dev/null; mv -f "$WLDIR/SecLists" "$SRC/" 2>/dev/null; }
+[ -d "$WLDIR/wpa2-wordlists" ] && { rm -rf "$SRC/wpa2-wordlists" 2>/dev/null; mv -f "$WLDIR/wpa2-wordlists" "$SRC/" 2>/dev/null; }
+
+# ---- helpers ----
+# decompress every .gz under $1 (keep original, skip if already done)
+gunzip_all(){ find "$1" -type f -name '*.gz' 2>/dev/null | while IFS= read -r g; do
+    out=${g%.gz}; [ -f "$out" ] || gunzip -kf "$g" 2>/dev/null || true; done; }
+# unzip every .zip under $1 into its own folder (never overwrite)
+unzip_all(){ find "$1" -type f -name '*.zip' 2>/dev/null | while IFS= read -r z; do
+    unzip -n -d "$(dirname "$z")" "$z" >/dev/null 2>&1 || true; done; }
+# flatten: hardlink/copy every *.txt under $1 into $WLDIR as <tag>__<parent>__<name>, idempotent
+flatten(){ tag="$2"; find "$1" -type f -name '*.txt' ! -path '*/.git/*' 2>/dev/null | while IFS= read -r f; do
+    [ -s "$f" ] || continue
+    p=$(basename "$(dirname "$f")"); b=$(basename "$f")
+    dest="$WLDIR/${tag}__${p}__${b}"
+    [ -e "$dest" ] || cp -l "$f" "$dest" 2>/dev/null || cp "$f" "$dest" 2>/dev/null || true
+  done; }
+
+# ---- 1) LOCAL system wordlists (reuse, no download) ----
+log "collecting local system wordlists (no download)"
+# /usr/share/wordlists (gunzip rockyou etc. in place first)
+if [ -d /usr/share/wordlists ]; then gunzip_all /usr/share/wordlists; flatten /usr/share/wordlists kali; fi
+# this user's HOME *.txt (but never recurse into the final dir or staging)
+for f in "$HOME"/*.txt; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f"); dest="$WLDIR/home__${b}"
+  [ -e "$dest" ] || cp -l "$f" "$dest" 2>/dev/null || cp "$f" "$dest" 2>/dev/null || true
+done
+
+# ---- 2) SecLists — sparse: Passwords/WiFi-WPA only ----
+log "SecLists (sparse: Passwords/WiFi-WPA)"
+if [ -d "$SRC/SecLists/.git" ]; then
+  git -C "$SRC/SecLists" sparse-checkout set Passwords/WiFi-WPA 2>/dev/null || true
+  git -C "$SRC/SecLists" pull --ff-only 2>/dev/null || log "WARN: SecLists pull failed (keeping existing)"
+else
+  if git clone --depth 1 --filter=blob:none --sparse \
+       https://github.com/danielmiessler/SecLists.git "$SRC/SecLists"; then
+    git -C "$SRC/SecLists" sparse-checkout set Passwords/WiFi-WPA || log "WARN: sparse-checkout failed"
+  else
+    log "WARN: SecLists clone failed"
+  fi
+fi
+[ -d "$SRC/SecLists/Passwords/WiFi-WPA" ] && flatten "$SRC/SecLists/Passwords/WiFi-WPA" seclists
+
+# ---- 3) kennyn510/wpa2-wordlists — git clone, else resumable tarball ----
+log "kennyn510/wpa2-wordlists"
+KDIR=""
+# 3a: reuse an existing extracted copy or clone
+if [ -d "$SRC/wpa2-wordlists-master" ]; then KDIR="$SRC/wpa2-wordlists-master"
+elif [ -d "$SRC/wpa2-wordlists/.git" ]; then
+  git -C "$SRC/wpa2-wordlists" pull --ff-only 2>/dev/null || true; KDIR="$SRC/wpa2-wordlists"
+else
+  # 3b: try a shallow clone (short leash); big-repo resets are common
+  if have timeout; then timeout 120 git clone --depth 1 \
+       https://github.com/kennyn510/wpa2-wordlists.git "$SRC/wpa2-wordlists" 2>/dev/null
+  else git clone --depth 1 https://github.com/kennyn510/wpa2-wordlists.git "$SRC/wpa2-wordlists" 2>/dev/null; fi
+  if [ -d "$SRC/wpa2-wordlists/.git" ]; then KDIR="$SRC/wpa2-wordlists"
+  else
+    # 3c: clone failed -> resumable tarball (curl -C - with retries), reuse if already valid
+    rm -rf "$SRC/wpa2-wordlists" 2>/dev/null
+    TB="$SRC/wpa2.tar.gz"
+    if [ -f "$TB" ] && gzip -t "$TB" 2>/dev/null; then
+      log "tarball already present & valid — reusing (no download)"
+    else
+      log "clone failed; downloading resumable tarball"
+      curl -L --retry 10 --retry-delay 3 --retry-all-errors -C - -o "$TB" \
+        "https://codeload.github.com/kennyn510/wpa2-wordlists/tar.gz/refs/heads/master" \
+        || log "WARN: tarball download failed"
+    fi
+    if [ -f "$TB" ] && gzip -t "$TB" 2>/dev/null; then
+      [ -d "$SRC/wpa2-wordlists-master" ] || tar xzf "$TB" -C "$SRC"
+      KDIR="$SRC/wpa2-wordlists-master"
+    else
+      log "WARN: no usable kennyn510 source"
+    fi
+  fi
+fi
+if [ -n "$KDIR" ] && [ -d "$KDIR" ]; then
+  gunzip_all "$KDIR"; unzip_all "$KDIR"; gunzip_all "$KDIR"   # unzip may reveal more .gz
+  flatten "$KDIR" kennyn
+fi
+
+# ---- 4) optional big lists — reuse if already local, else fill the URL (do NOT guess) ----
+# weakpass : if you have it locally, drop it in $SRC and it is picked up; else:
+#   wget -c -O "$SRC/weakpass.txt.gz"  PASTE_WEAKPASS_GZ_URL  && gunzip -kf "$SRC/weakpass.txt.gz"
+# rocktastic:
+#   wget -c -O "$SRC/rocktastic.gz"    PASTE_ROCKTASTIC_GZ_URL && gunzip -kf "$SRC/rocktastic.gz"
+gunzip_all "$SRC"; flatten "$SRC" extra 2>/dev/null
+
+# ---- verify + summary ----
+echo
+echo "================ VERIFY ================"
+TXT=$(find "$WLDIR" -maxdepth 1 -type f -name '*.txt' | wc -l)
+NONTXT=$(find "$WLDIR" -maxdepth 1 -type f ! -name '*.txt' | wc -l)
+echo "[*] .txt files in $WLDIR : $TXT"
+echo "[*] non-.txt files there : $NONTXT  (must be 0)"
+echo "[*] total size           : $(du -sh "$WLDIR" 2>/dev/null | cut -f1)"
+echo "Largest 6:"
+find "$WLDIR" -maxdepth 1 -type f -name '*.txt' -printf '%s\t%p\n' 2>/dev/null \
+  | sort -rn | head -6 | awk '{ printf "   %7.1f MB  %s\n", $1/1048576, $2 }'
+echo "======================================="
+if [ "$TXT" -gt 0 ] && [ "$NONTXT" -eq 0 ]; then echo "RESULT: OK"; exit 0
+else echo "RESULT: INCOMPLETE"; exit 1; fi
